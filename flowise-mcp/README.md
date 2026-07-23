@@ -42,6 +42,12 @@ npm run build
 
 ## Usage with Claude Desktop
 
+1. Build the server first (see [Installation](#installation)) so `dist/index.js` exists.
+2. Open Claude Desktop's config file and add an entry under `mcpServers`:
+   - macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+   - Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+   - Linux: `~/.config/Claude/claude_desktop_config.json`
+
 ```json
 {
   "mcpServers": {
@@ -56,6 +62,11 @@ npm run build
   }
 }
 ```
+
+Replace `/path/to/flowise-mcp` with the absolute path to this directory, and `FLOWISE_API_KEY`
+with your real key (or drop that line if your Flowise instance doesn't need one).
+
+3. Restart Claude Desktop. The Flowise tools should then show up under the 🔌 icon in a new chat.
 
 ## Available Tools
 
