@@ -1,35 +1,39 @@
 # Flowise MCP Server
 
-An MCP (Model Context Protocol) server for Flowise that enables AI assistants to create and manage agent flows and document stores.
+An MCP (Model Context Protocol) server for Flowise that lets AI assistants build, inspect,
+validate, and run AgentFlow v2 flows and document stores.
 
-## Features
+## Design
 
-- **Agent Flow Management**
-  - List all agent flows
-  - Get agent flow details
-  - Create new agent flows with agents connected to document stores
-  - Add agents to existing flows
-  - Update agent flow settings
-  - Delete agent flows
+Earlier versions of this server hardcoded the JSON shape of a "Start" and "Agent" node by
+hand. That shape didn't actually match what Flowise's AgentFlow v2 engine expects (wrong
+edge handle format, wrong node input schema, no way to add any node type besides those two),
+so flows built by this server often didn't work when opened in the Flowise UI, and there was
+no way to tell whether a built flow actually ran.
 
-- **Document Store Management**
-  - List all document stores
-  - Get document store details
-  - Create new document stores
-  - Query document stores (vector search)
-  - Delete document stores
+This version fixes both problems:
+
+- **Node/edge construction is generic and schema-driven.** [src/node-builder.ts](src/node-builder.ts)
+  ports the exact algorithm Flowise's own canvas uses
+  (`packages/ui/src/utils/genericHelper.js`: `initNode`, `createAgentFlowOutputs`,
+  `showHideInputs`) to build a node from its real component definition
+  (`GET /api/v1/nodes/:name`) plus supplied input values — so any AgentFlow v2 node type can
+  be built, not just Start/Agent, and the resulting `sourceHandle`/`targetHandle`/edge `id`
+  format is identical to what the UI itself produces.
+- **Execution checking exists.** `validate_agent_flow` wraps Flowise's own
+  `GET /api/v1/validation/:id` (required inputs, credentials, connectivity), and
+  `run_agent_flow` wraps `POST /api/v1/prediction/:id` to actually execute the flow end to
+  end and surface the real result or runtime error.
 
 ## Installation
 
 ```bash
 cd flowise-mcp
-pnpm install
-pnpm build
+npm install
+npm run build
 ```
 
 ## Configuration
-
-Set the following environment variables:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
@@ -37,8 +41,6 @@ Set the following environment variables:
 | `FLOWISE_API_KEY` | API key for authentication (optional) | - |
 
 ## Usage with Claude Desktop
-
-Add to your Claude Desktop configuration (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS or `%APPDATA%\Claude\claude_desktop_config.json` on Windows):
 
 ```json
 {
@@ -57,94 +59,59 @@ Add to your Claude Desktop configuration (`~/Library/Application Support/Claude/
 
 ## Available Tools
 
-### Agent Flow Tools
+### Discovery
 
-#### `list_agent_flows`
-List all agent flows in Flowise.
+- **`list_node_types`** — list AgentFlow v2 node types (name, label, description), fetched
+  live from `/api/v1/nodes`. Defaults to the "Agent Flows" category.
+- **`get_node_type`** — full input schema for a node type (every input name, type, options,
+  defaults, show/hide conditions), so you know exactly what `add_node` expects.
 
-#### `get_agent_flow`
-Get details of a specific agent flow.
-- `flowId` (required): The ID of the agent flow
+### Building flows
 
-#### `create_agent_flow`
-Create a new agent flow with a Start node and an Agent node.
-- `name` (required): Name of the agent flow
-- `agentModel` (required): The model to use (e.g., "chatOpenAI", "chatAnthropic")
-- `systemMessage` (optional): System message for the agent
-- `documentStoreIds` (optional): Array of document store IDs to connect
-- `documentStoreDescriptions` (optional): Descriptions for each document store
-- `enableMemory` (optional): Enable conversation memory (default: true)
+- **`create_agent_flow`** — convenience wrapper: creates a new flow with a Start node
+  connected to an Agent node (model, system message, memory, optional document store
+  knowledge).
+- **`add_node`** — add a node of *any* type to an existing flow, built from its real schema,
+  optionally connected from an existing node.
+- **`connect_nodes`** — create an edge between two existing nodes (handles branching nodes
+  like Condition via `sourceOutputIndex`).
+- **`update_node`** — merge new input values into an existing node.
+- **`remove_node`** — remove a node and any edges touching it.
 
-#### `add_agent_to_flow`
-Add a new agent node to an existing flow.
-- `flowId` (required): The ID of the agent flow
-- `agentModel` (required): The model to use
-- `systemMessage` (optional): System message
-- `documentStoreIds` (optional): Document store IDs to connect
-- `documentStoreDescriptions` (optional): Descriptions for stores
-- `connectToNodeId` (optional): Node ID to connect to
-- `position` (optional): Position for the new node
+### Inspecting and managing flows
 
-#### `update_agent_flow`
-Update an existing agent flow.
-- `flowId` (required): The ID of the agent flow
-- `name` (optional): New name
-- `deployed` (optional): Deployment status
+- **`list_agent_flows`**, **`get_agent_flow`**, **`update_agent_flow`**, **`delete_agent_flow`**
 
-#### `delete_agent_flow`
-Delete an agent flow.
-- `flowId` (required): The ID of the agent flow
+### Validating and running flows
 
-### Document Store Tools
+- **`validate_agent_flow`** — static checks (required inputs, credentials, connectivity) via
+  Flowise's own validation endpoint.
+- **`run_agent_flow`** — actually executes the flow with a test input and returns the result
+  or the runtime error. Use this after building/editing a flow to confirm it really works,
+  not just that it looks structurally valid.
 
-#### `list_document_stores`
-List all document stores.
+### Document stores
 
-#### `get_document_store`
-Get details of a document store.
-- `storeId` (required): The ID of the document store
+- **`list_document_stores`**, **`get_document_store`**, **`create_document_store`**,
+  **`query_document_store`**, **`delete_document_store`**
 
-#### `create_document_store`
-Create a new empty document store.
-- `name` (required): Name of the store
-- `description` (optional): Description
+## Typical workflow
 
-#### `query_document_store`
-Query a document store for relevant documents.
-- `storeId` (required): The ID of the document store
-- `query` (required): The search query
-- `topK` (optional): Number of results (default: 4)
-
-#### `delete_document_store`
-Delete a document store.
-- `storeId` (required): The ID of the document store
-
-## Example Usage
-
-Here are some example prompts you can use with an AI assistant:
-
-1. "Create a new agent flow called 'Customer Support Bot' using chatOpenAI with a system message that says 'You are a helpful customer support agent'"
-
-2. "List all my document stores and create a new agent flow that uses the 'Product FAQ' document store"
-
-3. "Add another agent to my existing flow that specializes in technical support"
-
-4. "Query my 'Company Policies' document store for information about vacation days"
+1. `list_node_types` / `get_node_type` to see what's available and what inputs a node needs.
+2. `create_agent_flow` for a simple Start→Agent flow, or `add_node` + `connect_nodes` to
+   build up anything more complex node by node.
+3. `validate_agent_flow` to catch missing required fields/credentials before running.
+4. `run_agent_flow` with a real test question to confirm the flow actually produces a
+   correct result end to end.
+5. `update_node` / `add_node` / `connect_nodes` to fix issues, then re-validate and re-run.
 
 ## Development
 
 ```bash
-# Install dependencies
-pnpm install
-
-# Run in development mode
-pnpm dev
-
-# Build for production
-pnpm build
-
-# Start production server
-pnpm start
+npm install
+npm run dev     # run with tsx, no build step
+npm run build   # compile to dist/
+npm start       # run compiled server
 ```
 
 ## License

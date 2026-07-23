@@ -1,26 +1,28 @@
 import {
   IChatFlow,
   IDocumentStore,
+  IExecution,
+  IExecutionListFilters,
+  IExecutionListResult,
+  INodeDefinition,
+  IPredictionRequest,
+  IPredictionResponse,
   IReactFlowObject,
-  IReactFlowNode,
-  IReactFlowEdge,
-  IAgentConfig,
-  IStartNodeConfig,
+  IValidationResult,
 } from './types.js';
 
 export class FlowiseClient {
   private baseUrl: string;
   private apiKey?: string;
+  private nodeDefinitionCache = new Map<string, INodeDefinition>();
+  private nodeListCache: INodeDefinition[] | null = null;
 
   constructor(baseUrl: string, apiKey?: string) {
-    this.baseUrl = baseUrl.replace(/\/$/, ''); // Remove trailing slash
+    this.baseUrl = baseUrl.replace(/\/$/, '');
     this.apiKey = apiKey;
   }
 
-  private async request<T>(
-    endpoint: string,
-    options: RequestInit = {}
-  ): Promise<T> {
+  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...(options.headers as Record<string, string>),
@@ -30,10 +32,7 @@ export class FlowiseClient {
       headers['Authorization'] = `Bearer ${this.apiKey}`;
     }
 
-    const response = await fetch(`${this.baseUrl}${endpoint}`, {
-      ...options,
-      headers,
-    });
+    const response = await fetch(`${this.baseUrl}${endpoint}`, { ...options, headers });
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -69,9 +68,7 @@ export class FlowiseClient {
   }
 
   async deleteChatflow(id: string): Promise<void> {
-    await this.request(`/api/v1/chatflows/${id}`, {
-      method: 'DELETE',
-    });
+    await this.request(`/api/v1/chatflows/${id}`, { method: 'DELETE' });
   }
 
   // ============ Document Store APIs ============
@@ -91,130 +88,43 @@ export class FlowiseClient {
     });
   }
 
-  async updateDocumentStore(id: string, store: Partial<IDocumentStore>): Promise<IDocumentStore> {
-    return this.request<IDocumentStore>(`/api/v1/document-store/store/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(store),
-    });
-  }
-
   async deleteDocumentStore(id: string): Promise<void> {
-    await this.request(`/api/v1/document-store/store/${id}`, {
-      method: 'DELETE',
-    });
+    await this.request(`/api/v1/document-store/store/${id}`, { method: 'DELETE' });
   }
 
-  async queryDocumentStore(storeId: string, query: string, topK: number = 4): Promise<any> {
+  async queryDocumentStore(storeId: string, query: string, topK = 4): Promise<unknown> {
     return this.request('/api/v1/document-store/vectorstore/query', {
       method: 'POST',
       body: JSON.stringify({ storeId, query, topK }),
     });
   }
 
-  // ============ Node/Component APIs ============
+  // ============ Node definition APIs ============
+  // These are the real node schemas Flowise's own canvas reads from
+  // (packages/server GET /api/v1/nodes[/:name]) — not a hardcoded guess.
 
-  async getNodes(): Promise<any[]> {
-    return this.request<any[]>('/api/v1/nodes');
+  async listNodeDefinitions(category?: string): Promise<INodeDefinition[]> {
+    if (!this.nodeListCache) {
+      this.nodeListCache = await this.request<INodeDefinition[]>('/api/v1/nodes');
+      for (const def of this.nodeListCache) {
+        this.nodeDefinitionCache.set(def.name, def);
+      }
+    }
+    return category ? this.nodeListCache.filter((d) => d.category === category) : this.nodeListCache;
   }
 
-  // ============ Helper methods for building agent flows ============
-
-  generateNodeId(): string {
-    return `node_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  async getNodeDefinition(name: string): Promise<INodeDefinition> {
+    const cached = this.nodeDefinitionCache.get(name);
+    if (cached) return cached;
+    const def = await this.request<INodeDefinition>(`/api/v1/nodes/${name}`);
+    this.nodeDefinitionCache.set(name, def);
+    return def;
   }
 
-  generateEdgeId(): string {
-    return `edge_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-  }
-
-  createStartNode(position: { x: number; y: number }, config?: IStartNodeConfig): IReactFlowNode {
-    const nodeId = this.generateNodeId();
-    return {
-      id: nodeId,
-      position,
-      type: 'agentFlow',
-      data: {
-        id: nodeId,
-        label: 'Start',
-        name: 'startAgentflow',
-        type: 'Start',
-        version: 1.0,
-        inputs: {
-          startInput: config?.startInput || [],
-        },
-        category: 'Agent Flows',
-        description: 'Starting point of the agentflow',
-        baseClasses: ['Start'],
-      },
-      width: 100,
-      height: 50,
-    };
-  }
-
-  createAgentNode(
-    position: { x: number; y: number },
-    config: IAgentConfig
-  ): IReactFlowNode {
-    const nodeId = this.generateNodeId();
-    return {
-      id: nodeId,
-      position,
-      type: 'agentFlow',
-      data: {
-        id: nodeId,
-        label: 'Agent',
-        name: 'agentAgentflow',
-        type: 'Agent',
-        version: 3.2,
-        inputs: {
-          agentModel: config.agentModel,
-          agentModelConfig: config.agentModelConfig || {},
-          agentMessages: config.agentMessages || [],
-          agentTools: config.agentTools || [],
-          agentKnowledgeDocumentStores: config.agentKnowledgeDocumentStores || [],
-          agentEnableMemory: config.agentEnableMemory ?? true,
-          agentMemoryType: config.agentMemoryType || 'allMessages',
-          agentUserMessage: config.agentUserMessage || '',
-          agentReturnResponseAs: config.agentReturnResponseAs || 'userMessage',
-        },
-        category: 'Agent Flows',
-        description: 'Dynamically choose and utilize tools during runtime, enabling multi-step reasoning',
-        baseClasses: ['Agent'],
-      },
-      width: 300,
-      height: 600,
-    };
-  }
-
-  createEdge(
-    sourceNodeId: string,
-    targetNodeId: string,
-    sourceHandle: string = 'start',
-    targetHandle: string = 'input'
-  ): IReactFlowEdge {
-    return {
-      id: this.generateEdgeId(),
-      source: sourceNodeId,
-      sourceHandle: `${sourceNodeId}-output-${sourceHandle}`,
-      target: targetNodeId,
-      targetHandle: `${targetNodeId}-input-${targetHandle}`,
-      type: 'buttonedge',
-      data: {
-        label: '',
-      },
-    };
-  }
+  // ============ Flow data helpers ============
 
   createEmptyAgentFlow(): IReactFlowObject {
-    return {
-      nodes: [],
-      edges: [],
-      viewport: {
-        x: 0,
-        y: 0,
-        zoom: 1,
-      },
-    };
+    return { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
   }
 
   parseFlowData(flowData: string): IReactFlowObject {
@@ -227,5 +137,44 @@ export class FlowiseClient {
 
   serializeFlowData(flow: IReactFlowObject): string {
     return JSON.stringify(flow);
+  }
+
+  // ============ Validation & execution ============
+  // Real "does this flow actually work" checks — the thing the original
+  // implementation had no way to do at all.
+
+  /** Wraps GET /api/v1/validation/:id: required-field, credential and connectivity checks on a saved chatflow. */
+  async validateChatflow(id: string): Promise<IValidationResult[]> {
+    return this.request<IValidationResult[]>(`/api/v1/validation/${id}`);
+  }
+
+  /** Wraps POST /api/v1/prediction/:id: actually runs the chatflow end-to-end. */
+  async runPrediction(id: string, req: IPredictionRequest): Promise<IPredictionResponse> {
+    return this.request<IPredictionResponse>(`/api/v1/prediction/${id}`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  /**
+   * Wraps GET /api/v1/executions: every run_agent_flow call is persisted
+   * here, keyed by sessionId (the same id as the chatId sent to
+   * /prediction) — this is how to find the sessionId to continue a
+   * conversation, or to list past runs of a flow for debugging.
+   */
+  async listExecutions(filters: IExecutionListFilters = {}): Promise<IExecutionListResult> {
+    const query = new URLSearchParams();
+    if (filters.agentflowId) query.set('agentflowId', filters.agentflowId);
+    if (filters.sessionId) query.set('sessionId', filters.sessionId);
+    if (filters.state) query.set('state', filters.state);
+    if (filters.page) query.set('page', String(filters.page));
+    if (filters.limit) query.set('limit', String(filters.limit));
+    const qs = query.toString();
+    return this.request<IExecutionListResult>(`/api/v1/executions${qs ? `?${qs}` : ''}`);
+  }
+
+  /** Wraps GET /api/v1/executions/:id: full step-by-step trace of one run (each node's input/output). */
+  async getExecution(id: string): Promise<IExecution> {
+    return this.request<IExecution>(`/api/v1/executions/${id}`);
   }
 }
